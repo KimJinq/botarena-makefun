@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  generateOrders, judgeBid, playDuel, runLeaderboard, compareBotVersions,
+  generateOrders, judgeBid, playDuel, runLeaderboard, compareBotVersions, verifyDuelLog, duelStatistics,
   ORDERS_PER_DUEL, START_CAPACITY,
 } from '../game/src/duel-engine.js';
 import { BUILTIN_BOTS, createBotInstance } from '../game/src/builtin-bots.js';
@@ -87,8 +87,8 @@ test('determinism: same seed + bots = identical log and hash; different seed dif
   assert.notEqual(one.hash, other.hash);
 });
 
-test('all four built-in bots are deterministic and only bid validly or pass', () => {
-  assert.equal(ids.length, 4);
+test('all six built-in bots are deterministic and only bid validly or pass', () => {
+  assert.equal(ids.length, 6);
   for (const id of ids) {
     const log = playDuel('7', id, 'sprint', createBotInstance);
     for (const playing of log.playings) {
@@ -103,13 +103,14 @@ test('all four built-in bots are deterministic and only bid validly or pass', ()
 
 test('leaderboard: round-robin points 3/1/0 and averages are consistent', () => {
   const board = runLeaderboard('20261226', ids, createBotInstance, 3);
-  assert.equal(board.matches.length, 18); // 6 pairs x 3 seeds
-  assert.equal(board.rows.length, 4);
+  assert.equal(board.matches.length, 45); // 15 pairs x 3 seeds
+  assert.equal(board.rows.length, 6);
   for (const row of board.rows) {
-    assert.equal(row.duels, 9);
-    assert.equal(row.wins + row.draws + row.losses, 9);
+    assert.equal(row.duels, 15);
+    assert.equal(row.wins + row.draws + row.losses, 15);
     assert.equal(row.points, row.wins * 3 + row.draws);
-    assert.ok(Math.abs(row.avgScore - row.scoreSum / 9) < 1e-9);
+    assert.ok(Math.abs(row.avgScore - row.scoreSum / 15) < 1e-9);
+    assert.ok(Number.isFinite(row.rating));
   }
   const totalPoints = board.rows.reduce((s, r) => s + r.points, 0);
   const decisive = board.matches.filter((m) => m.winner !== 'draw').length;
@@ -119,7 +120,7 @@ test('leaderboard: round-robin points 3/1/0 and averages are consistent', () => 
 
 test('version comparison: same opponents/seeds, diff and changed orders reported', () => {
   const cmp = compareBotVersions('20261226', 'taktik', ids.filter((i) => i !== 'taktik'), createBotInstance, 3);
-  assert.equal(cmp.perOpponent.length, 3);
+  assert.equal(cmp.perOpponent.length, 5);
   assert.equal(cmp.diff, cmp.totalY - cmp.totalX);
   assert.equal(cmp.totalX, cmp.perOpponent.reduce((s, o) => s + o.scoreX, 0));
   assert.equal(cmp.totalY, cmp.perOpponent.reduce((s, o) => s + o.scoreY, 0));
@@ -133,4 +134,22 @@ test('duel log JSON export/import round-trips and rejects junk', () => {
   assert.deepEqual(back, log);
   assert.throws(() => importDuelLogJson('not json'));
   assert.throws(() => importDuelLogJson('{"game":"Other"}'));
+});
+
+test('verifyDuelLog: honest log verifies, tampered log is caught', () => {
+  const log = playDuel('20261226', 'sniper', 'banker', createBotInstance);
+  assert.equal(verifyDuelLog(log).ok, true);
+  const tampered = JSON.parse(JSON.stringify(log));
+  tampered.playings[0].entries[3].profit += 5;
+  assert.equal(verifyDuelLog(tampered).ok, false);
+  assert.throws(() => importDuelLogJson(JSON.stringify(tampered)), /verification/);
+});
+
+test('duelStatistics: wins, capacity and profit reconcile with the log', () => {
+  const log = playDuel('42', 'banker', 'sniper', createBotInstance);
+  const st = duelStatistics(log);
+  assert.equal(st.A.profit, log.totalA);
+  assert.equal(st.B.profit, log.totalB);
+  assert.equal(st.A.ordersWon + st.B.ordersWon + st.nobody, 60);
+  assert.ok(st.A.capacityUsed <= 48 && st.B.capacityUsed <= 48);
 });

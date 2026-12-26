@@ -46,12 +46,13 @@ server — `serve.ts` is included, Node 22 standard library only.)
    and back order by order with both bids, the winner, capacity left and running score
    visible, across both playings.
 2. **Replay** — open any finished duel from its seed (or import a duel-log JSON) and
-   step/scrub through every order, with the reason each order was won or lost.
-3. **Leaderboard** — round-robin of all built-in bots (each pair, both seat orders,
-   3 seeds per pair) with wins, draws, losses, league points (3 per win, 1 per draw)
-   and average score, plus every duel's seed and log hash.
+   step/scrub through every order, with the reason each order was won or lost. The log is
+   verified on screen: hash recomputed, orders re-derived from the seed, all 60 bids re-judged.
+3. **Leaderboard** — round-robin of all six built-in bots (15 pairs, both seat orders,
+   3 seeds per pair = 45 duels) with wins, draws, losses, league points (3/1/0),
+   average score, Elo-style rating, recent form, plus every duel's seed and log hash.
 4. **Version comparison** — run bot version X (v1) and version Y (v2) against the same
-   three opponents on the same seeds; see the total difference, per-opponent bars, and
+   five opponents on the same seeds; see the total difference, per-opponent bars, and
    the list of orders where the result changed.
 5. **Developer page** — the bot interface, how to add a bot, and JSON export/import of
    a full duel log.
@@ -63,6 +64,8 @@ server — `serve.ts` is included, Node 22 standard library only.)
 | **Sprint** | Bids low (cost + 1–2) to win volume; risks running out of capacity early. |
 | **Marge** | Bids for margin, keeping most of the headroom; passes thin orders. |
 | **Taktik** | Adapts to remaining capacity, orders left and value density. |
+| **Sniper** | Predicts the rival bid and undercuts it by exactly one point. |
+| **Banker** | Rations 24 capacity like a budget — best profit per unit first. |
 | **Zufall-fix** | Seeded pseudo-random bids — same seed, same “random” duel. |
 
 Each bot ships a tuned **v2** (documented in the app) for the version-comparison screen.
@@ -105,12 +108,12 @@ the replay screen with validation.
 game/index.html            app shell + styles (offline, no external assets)
 game/src/duel-engine.js    rules engine: orders, bid judging, duels, leaderboard,
                            version comparison, log hash — all deterministic
-game/src/builtin-bots.js   the four built-in bots (v1 + v2 each)
+game/src/builtin-bots.js   the six built-in bots (v1 + v2 each)
 game/src/bot-interface.js  bot interface helpers + duel-log JSON export/import
 game/src/app-screens.js    Arena / Replay / Leaderboard / Versions / Developer screens
 tests/duel-engine.test.mjs automated rule + determinism tests (node --test)
-screenshots/               1-arena.png (cover), 2-replay.png, 3-leaderboard.png,
-                           4-version.png — real captures of the running app
+screenshots/               1-arena.jpg (cover), 2-replay.jpg, 3-leaderboard.jpg,
+                           4-version.jpg — real captures of the running app
 main.ts                    entry program: copies game/ + screenshots/ to /output and
                            writes dossier.json via vendor/makefun-game.ts
 serve.ts                   local static server for game/
@@ -127,7 +130,8 @@ node --test tests/duel-engine.test.mjs
 Covers order generation bounds, bid validity (above cost / ceiling / integer /
 capacity), seat swapping and capacity/score accounting, lowest-bid and tie rules,
 no-valid-bid orders, determinism (same seed → identical log and hash), leaderboard
-points, version-comparison diffs, and duel-log JSON round-trip.
+points and ratings, version-comparison diffs, log verification (tamper detection),
+duel statistics, and duel-log JSON round-trip.
 
 ## License
 

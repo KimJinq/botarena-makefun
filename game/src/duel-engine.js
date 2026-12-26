@@ -197,7 +197,7 @@ export function playDuel(seed, botIdA, botIdB, makeBot, versionA = 'v1', version
 
 /** Round-robin leaderboard: every pair duels (both seat orders inside each duel). */
 export function runLeaderboard(seed, botIds, makeBot, seedsPerPair = 3) {
-  const table = new Map(botIds.map((id) => [id, { botId: id, wins: 0, draws: 0, losses: 0, points: 0, scoreSum: 0, duels: 0 }]));
+  const table = new Map(botIds.map((id) => [id, { botId: id, wins: 0, draws: 0, losses: 0, points: 0, scoreSum: 0, duels: 0, rating: 1500, form: [] }]));
   const matches = [];
   for (let i = 0; i < botIds.length; i++) {
     for (let j = i + 1; j < botIds.length; j++) {
@@ -211,13 +211,20 @@ export function runLeaderboard(seed, botIds, makeBot, seedsPerPair = 3) {
         if (log.winner === 'draw') { a.draws += 1; b.draws += 1; a.points += 1; b.points += 1; }
         else if (log.winner === 'A') { a.wins += 1; b.losses += 1; a.points += 3; }
         else { b.wins += 1; a.losses += 1; b.points += 3; }
+        // Elo-style rating (K=24), updated duel by duel in a fixed order: deterministic.
+        const expectedA = 1 / (1 + 10 ** ((b.rating - a.rating) / 400));
+        const actualA = log.winner === 'draw' ? 0.5 : log.winner === 'A' ? 1 : 0;
+        a.rating += 24 * (actualA - expectedA);
+        b.rating += 24 * ((1 - actualA) - (1 - expectedA));
+        a.form.push(actualA === 1 ? 'W' : actualA === 0.5 ? 'D' : 'L');
+        b.form.push(actualA === 0 ? 'W' : actualA === 0.5 ? 'D' : 'L');
         matches.push({ seed: duelSeed, botA: botIds[i], botB: botIds[j], totalA: log.totalA, totalB: log.totalB, winner: log.winner, hash: log.hash });
       }
     }
   }
   const rows = [...table.values()]
     .map((r) => ({ ...r, avgScore: r.duels ? r.scoreSum / r.duels : 0 }))
-    .sort((x, y) => y.points - x.points || y.avgScore - x.avgScore || x.botId.localeCompare(y.botId));
+    .sort((x, y) => y.points - x.points || y.rating - x.rating || y.avgScore - x.avgScore || x.botId.localeCompare(y.botId));
   return { seed: String(seed), rows, matches };
 }
 
@@ -231,6 +238,8 @@ export function compareBotVersions(seed, botId, opponentIds, makeBot, seedsPerOp
   const changedOrders = [];
   let totalX = 0;
   let totalY = 0;
+  const recordX = { wins: 0, draws: 0, losses: 0 };
+  const recordY = { wins: 0, draws: 0, losses: 0 };
   for (const opponentId of opponentIds) {
     let scoreX = 0;
     let scoreY = 0;
@@ -241,6 +250,8 @@ export function compareBotVersions(seed, botId, opponentIds, makeBot, seedsPerOp
       const logX = playDuel(duelSeed, botId, opponentId, makeBot, 'v1', 'v1');
       const logY = playDuel(duelSeed, botId, opponentId, makeBot, 'v2', 'v1');
       scoreX += logX.totalA; oppVsX += logX.totalB;
+      recordX[logX.winner === 'A' ? 'wins' : logX.winner === 'draw' ? 'draws' : 'losses'] += 1;
+      recordY[logY.winner === 'A' ? 'wins' : logY.winner === 'draw' ? 'draws' : 'losses'] += 1;
       scoreY += logY.totalA; oppVsY += logY.totalB;
       for (let p = 0; p < 2; p++) {
         for (let k = 0; k < ORDERS_PER_DUEL; k++) {
@@ -269,5 +280,82 @@ export function compareBotVersions(seed, botId, opponentIds, makeBot, seedsPerOp
     totalY += scoreY;
     perOpponent.push({ opponentId, scoreX, scoreY, oppVsX, oppVsY, diff: scoreY - scoreX });
   }
-  return { seed: String(seed), botId, perOpponent, totalX, totalY, diff: totalY - totalX, changedOrders };
+  return { seed: String(seed), botId, perOpponent, totalX, totalY, diff: totalY - totalX, changedOrders, recordX, recordY };
+}
+
+/** Recompute a duel log's hash and re-judge every entry: proof a replay is untampered. */
+export function verifyDuelLog(log) {
+  const problems = [];
+  if (!log || log.game !== 'BotArena') return { ok: false, problems: ['not a BotArena log'] };
+  const { hash, ...rest } = log;
+  if (duelLogHash(rest) !== hash) problems.push('hash does not match the log contents');
+  if (JSON.stringify(generateOrders(log.seed)) !== JSON.stringify(log.orders)) {
+    problems.push('orders do not match the seed');
+  }
+  let totalA = 0;
+  let totalB = 0;
+  log.playings.forEach((playing, p) => {
+    let cap = [START_CAPACITY, START_CAPACITY];
+    let score = [0, 0];
+    playing.entries.forEach((e, k) => {
+      const order = log.orders[k];
+      if (e.size !== order.size || e.ceiling !== order.ceiling || e.cost !== orderCost(order)) {
+        problems.push(`playing ${p + 1} order ${k + 1}: order fields altered`);
+      }
+      const judged = [judgeBid(e.bidSeat1, order, cap[0]), judgeBid(e.bidSeat2, order, cap[1])];
+      if (judged[0].valid !== e.validSeat1 || judged[1].valid !== e.validSeat2) {
+        problems.push(`playing ${p + 1} order ${k + 1}: bid validity altered`);
+      }
+      let winner = null;
+      if (judged[0].valid && judged[1].valid) winner = e.bidSeat1 <= e.bidSeat2 ? 1 : 2;
+      else if (judged[0].valid) winner = 1;
+      else if (judged[1].valid) winner = 2;
+      if (winner !== e.winnerSeat) problems.push(`playing ${p + 1} order ${k + 1}: winner altered`);
+      if (winner !== null) {
+        const profit = (winner === 1 ? e.bidSeat1 : e.bidSeat2) - e.cost;
+        if (profit !== e.profit) problems.push(`playing ${p + 1} order ${k + 1}: profit altered`);
+        cap[winner - 1] -= e.size;
+        score[winner - 1] += profit;
+      }
+      if (e.capacitySeat1 !== cap[0] || e.capacitySeat2 !== cap[1] ||
+          e.scoreSeat1 !== score[0] || e.scoreSeat2 !== score[1]) {
+        problems.push(`playing ${p + 1} order ${k + 1}: running totals altered`);
+      }
+    });
+    if (p === 0) { totalA += score[0]; totalB += score[1]; }
+    else { totalB += score[0]; totalA += score[1]; }
+  });
+  if (totalA !== log.totalA || totalB !== log.totalB) problems.push('combined totals altered');
+  return { ok: problems.length === 0, problems, totalA, totalB };
+}
+
+/** Per-bot duel statistics: orders won, profit per capacity unit, passes, ties, shutouts. */
+export function duelStatistics(log) {
+  const blank = () => ({ ordersWon: 0, profit: 0, capacityUsed: 0, passes: 0, invalidBids: 0, tiesWon: 0, unopposedWins: 0 });
+  const stats = { A: blank(), B: blank(), nobody: 0, ties: 0 };
+  log.playings.forEach((playing, p) => {
+    const seatBot = p === 0 ? ['A', 'B'] : ['B', 'A'];
+    for (const e of playing.entries) {
+      const bids = [e.bidSeat1, e.bidSeat2];
+      const valid = [e.validSeat1, e.validSeat2];
+      bids.forEach((bid, i) => {
+        if (bid === null) stats[seatBot[i]].passes += 1;
+        else if (!valid[i]) stats[seatBot[i]].invalidBids += 1;
+      });
+      if (valid[0] && valid[1] && bids[0] === bids[1]) stats.ties += 1;
+      if (e.winnerSeat === null) { stats.nobody += 1; continue; }
+      const w = stats[seatBot[e.winnerSeat - 1]];
+      w.ordersWon += 1;
+      w.profit += e.profit;
+      w.capacityUsed += e.size;
+      if (valid[0] && valid[1] && bids[0] === bids[1]) w.tiesWon += 1;
+      if (!valid[2 - e.winnerSeat]) w.unopposedWins += 1;
+    }
+  });
+  for (const key of ['A', 'B']) {
+    const s = stats[key];
+    s.profitPerUnit = s.capacityUsed ? s.profit / s.capacityUsed : 0;
+    s.capacityLeft = START_CAPACITY * 2 - s.capacityUsed;
+  }
+  return stats;
 }

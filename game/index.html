@@ -90,6 +90,8 @@
   .scroll{max-height:300px;overflow:auto}
   .note{color:var(--muted);font-size:14px}
   .error{color:var(--red);font-weight:800}
+  button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+  @media (prefers-reduced-motion:reduce){*{transition:none!important}}
   @media (max-width:900px){.arena,.grid2,.grid3{grid-template-columns:1fr}.rules{margin-left:0;text-align:left}}
 </style>
 </head>

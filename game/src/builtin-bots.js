@@ -1,4 +1,4 @@
-// The four built-in deterministic bots. Each is a factory: createBotInstance builds a
+// The six built-in deterministic bots. Each is a factory: createBotInstance builds a
 // fresh bot for one playing, so any random stream restarts from the duel seed and the
 // same seed always replays identically. Every bot ships a v1 and a tuned v2, which is
 // what the version-comparison screen pits against the same opponents on the same seeds.
@@ -27,6 +27,20 @@ export const BUILTIN_BOTS = [
     color: '#a78bfa',
     tagline: 'Adapts to remaining capacity, orders left and value density.',
     v2note: 'v2 prices the endgame: unspent capacity is worthless on order 30.',
+  },
+  {
+    id: 'sniper',
+    name: 'Sniper',
+    color: '#fb7185',
+    tagline: 'Predicts the rival bid and undercuts it by exactly one point.',
+    v2note: 'v2 reads the score gap: bids keener when behind, banks margin when ahead.',
+  },
+  {
+    id: 'banker',
+    name: 'Banker',
+    color: '#38bdf8',
+    tagline: 'Rations 24 capacity like a budget — best profit per unit first.',
+    v2note: 'v2 reserves capacity for rich late orders, then spends it all by order 30.',
   },
   {
     id: 'zufall',
@@ -103,10 +117,43 @@ function zufallBid(version, seed, playing) {
   };
 }
 
+/** Sniper: estimate a typical rival keep-ratio, then bid one point under it. */
+function sniperBid(version) {
+  return (state) => {
+    const headroom = state.order.ceiling - state.cost;
+    if (headroom < 1 || state.myCapacity < state.order.size) return null;
+    if (state.opponentCapacity < state.order.size) return validBidOrPass(state.order.ceiling, state);
+    let rivalKeep = Math.round(headroom * 0.45);
+    if (version === 'v2') {
+      const gap = state.opponentScore - state.myScore;
+      if (gap > 8) rivalKeep -= 2; // behind: undercut harder to win volume
+      if (gap < -8) rivalKeep += 2; // ahead: keep more margin per win
+      if (state.ordersLeft <= 4) rivalKeep -= 1;
+    }
+    return validBidOrPass(state.cost + Math.max(1, rivalKeep - 1), state);
+  };
+}
+
+/** Banker: only spends capacity when profit per unit clears a budget bar. */
+function bankerBid(version) {
+  return (state) => {
+    const headroom = state.order.ceiling - state.cost;
+    if (headroom < 1 || state.myCapacity < state.order.size) return null;
+    if (state.opponentCapacity < state.order.size) return validBidOrPass(state.order.ceiling, state);
+    const density = headroom / state.order.size;
+    const reserve = version === 'v2' ? Math.max(0, state.ordersLeft - 6) * 0.55 : state.ordersLeft * 0.4;
+    if (state.myCapacity - state.order.size < reserve && density < 2.6) return null;
+    const keepRatio = density >= 3.5 ? 0.42 : density >= 2 ? 0.58 : 0.78;
+    return validBidOrPass(state.cost + Math.max(1, Math.round(headroom * keepRatio)), state);
+  };
+}
+
 const FACTORIES = {
   sprint: (version) => sprintBid(version),
   marge: (version) => margeBid(version),
   taktik: (version) => taktikBid(version),
+  sniper: (version) => sniperBid(version),
+  banker: (version) => bankerBid(version),
   zufall: (version, seed, playing) => zufallBid(version, seed, playing),
 };
 

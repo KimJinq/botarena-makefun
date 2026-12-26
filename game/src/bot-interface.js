@@ -15,6 +15,8 @@
 // if it needs its own seeded random stream) and register it in builtin-bots.js —
 // the arena, replay, leaderboard and version comparison pick it up automatically.
 
+import { verifyDuelLog } from './duel-engine.js';
+
 /** Wrap a bid function as a bot the engine can seat. */
 export function defineBot(id, name, bidFunction) {
   if (typeof bidFunction !== 'function') throw new Error(`bot ${id}: bid must be a function`);
@@ -52,5 +54,8 @@ export function importDuelLogJson(text) {
   if (typeof log.seed !== 'string' || typeof log.hash !== 'string') {
     throw new Error('A duel log carries its seed and hash as strings.');
   }
+  // Deep check: hash recomputed, orders re-derived from the seed, every bid re-judged.
+  const verdict = verifyDuelLog(log);
+  if (!verdict.ok) throw new Error(`Duel log failed verification: ${verdict.problems[0]}.`);
   return log;
 }

@@ -3,7 +3,7 @@
 // Developer page (bot interface, duel-log JSON export/import). Every screen is driven
 // by the real duel engine — no hard-coded results anywhere.
 
-import { playDuel, runLeaderboard, compareBotVersions, SEAT_PRIORITY } from './duel-engine.js';
+import { playDuel, runLeaderboard, compareBotVersions, verifyDuelLog, duelStatistics, SEAT_PRIORITY } from './duel-engine.js';
 import { BUILTIN_BOTS, botById, createBotInstance } from './builtin-bots.js';
 import { exportDuelLogJson, importDuelLogJson } from './bot-interface.js';
 
@@ -60,7 +60,15 @@ function wireDuelBar(idPrefix, after) {
     state.botB = $(`#${idPrefix}-b`).value;
     state.seed = $(`#${idPrefix}-seed`).value.trim() || '0';
     state.importedLog = null;
-    newDuel();
+    document.addEventListener('keydown', (e) => {
+  if (e.target.matches('input,textarea,select')) return;
+  if (e.key === 'ArrowRight') { state.cursor = Math.min(60, Math.max(1, state.cursor) + 1); RENDER[state.screen](); }
+  if (e.key === 'ArrowLeft') { state.cursor = Math.max(1, state.cursor - 1); RENDER[state.screen](); }
+  const jump = { 1: 'arena', 2: 'replay', 3: 'leaderboard', 4: 'versions', 5: 'developer' }[e.key];
+  if (jump) show(jump);
+});
+
+newDuel();
     after();
   };
 }
@@ -113,6 +121,17 @@ function totalsLine(log, cursor, entries) {
   return `<div class="totals"><span style="color:${a.color}">${esc(a.name)} ${log.totalA}</span><span>—</span><span style="color:${b.color}">${log.totalB} ${esc(b.name)}</span><span>🏆 ${verdict}</span></div>`;
 }
 
+function statsStrip(log) {
+  const st = duelStatistics(log);
+  const a = botById(log.botA); const b = botById(log.botB);
+  const cell = (meta, s) => `<span style="color:${meta.color}"><b>${esc(meta.name)}</b></span>
+    <span>orders won <b>${s.ordersWon}</b></span><span>profit/unit <b>${s.profitPerUnit.toFixed(2)}</b></span>
+    <span>capacity used <b>${s.capacityUsed}/48</b></span><span>passes <b>${s.passes}</b></span>`;
+  return `<div class="card" style="margin-top:14px"><div class="totals" style="margin:0;font-size:16px">
+    ${cell(a, st.A)}<span class="note">· ${st.nobody} orders to nobody · ${st.ties} tied bids (Seat 1 took them) ·</span>${cell(b, st.B)}
+  </div></div>`;
+}
+
 // ---------- Arena ----------
 
 function renderArena() {
@@ -125,6 +144,7 @@ function renderArena() {
     <div class="progress"><i style="width:${(cursor / entries.length) * 100}%"></i></div>
     ${historyStrip(entries, cursor)}
     ${totalsLine(state.log, cursor, entries)}
+    ${cursor >= entries.length ? statsStrip(state.log) : ''}
     <div class="controls" style="margin-top:14px">
       <button class="btn" id="restart">⏮ Restart</button>
       <button class="btn" id="back" ${cursor <= 1 ? 'disabled' : ''}>◀ Step back</button>
@@ -162,6 +182,7 @@ function renderReplay() {
     <div class="bigseed">
       <div class="cap">Replay · seed + duel-log hash (same seed + bots = same log)</div>
       <div class="seedhash">seed ${esc(log.seed)} · #${esc(log.hash)}</div>
+      <div class="note" style="color:${verifyDuelLog(log).ok ? 'var(--green)' : 'var(--red)'};font-weight:900;font-size:16px">${verifyDuelLog(log).ok ? '✓ LOG VERIFIED — hash recomputed, orders re-derived from seed, all 60 bids re-judged' : '✗ LOG FAILED VERIFICATION'}</div>
       <div class="note">${esc(botById(log.botA).name)} (A) vs ${esc(botById(log.botB).name)} (B) · totals ${log.totalA} — ${log.totalB} · ${log.winner === 'draw' ? 'draw' : `${esc(botById(log.winner === 'A' ? log.botA : log.botB).name)} won`}${state.importedLog ? ' · imported log' : ''}</div>
     </div>
     ${state.importedLog ? '<div class="bar"><button class="btn" id="clear-import">Back to live duel</button></div>' : duelBar('replay')}
@@ -174,6 +195,7 @@ function renderReplay() {
         <button class="btn" id="r-fwd" ${cursor >= entries.length ? 'disabled' : ''}>Next order ▶</button>
       </div>
       ${historyStrip(entries, cursor)}
+      ${statsStrip(log)}
       <p class="note">Why this order went the way it did: <b style="color:var(--ink)">${esc(entry.reason)}</b>
       Seat 1 bid ${entry.bidSeat1 ?? 'pass'} (${esc(entry.whySeat1)}), Seat 2 bid ${entry.bidSeat2 ?? 'pass'} (${esc(entry.whySeat2)}).</p>
     </div>`;
@@ -196,7 +218,7 @@ function renderLeaderboard() {
     return `<tr class="${i === 0 ? 'first' : ''}"><td>${i + 1}</td>
       <td><span class="dot" style="background:${meta.color}"></span>${esc(meta.name)}</td>
       <td>${r.wins}</td><td>${r.draws}</td><td>${r.losses}</td><td>${r.points}</td>
-      <td>${r.avgScore.toFixed(1)}</td><td class="note">${esc(meta.tagline)}</td></tr>`;
+      <td>${r.avgScore.toFixed(1)}</td><td>${Math.round(r.rating)}</td><td class="seedhash">${r.form.slice(-5).join(' ')}</td><td class="note">${esc(meta.tagline)}</td></tr>`;
   }).join('');
   const matches = board.matches.map((m) => `<tr>
       <td class="seedhash">${esc(m.seed)}</td>
@@ -209,10 +231,10 @@ function renderLeaderboard() {
     <div class="bar">
       <div><label>League seed</label><input type="text" id="board-seed" value="${esc(state.boardSeed)}" size="12"></div>
       <button class="btn primary" id="board-run">Run round-robin</button>
-      <div class="note">Every pair duels on 3 seeds; each duel plays both seat orders. League points: 3 per win, 1 per draw.</div>
+      <div class="note">6 bots, every pair duels on 3 seeds (45 duels); each duel plays both seat orders. League points 3/1/0, Elo-style rating from 1500.</div>
     </div>
     <div class="card"><h2>🏆 Leaderboard</h2>
-      <table><thead><tr><th>#</th><th>Bot</th><th>W</th><th>D</th><th>L</th><th>League pts</th><th>Avg score / duel</th><th>Strategy</th></tr></thead>
+      <table><thead><tr><th>#</th><th>Bot</th><th>W</th><th>D</th><th>L</th><th>League pts</th><th>Avg score</th><th>Rating</th><th>Form</th><th>Strategy</th></tr></thead>
       <tbody>${rows}</tbody></table>
     </div>
     <div class="card" style="margin-top:14px"><h3>All ${board.matches.length} duels</h3>
@@ -240,10 +262,10 @@ function renderVersions() {
       <p>X (v1) <b>${o.scoreX}</b> · Y (v2) <b>${o.scoreY}</b> · diff <b style="color:${o.diff >= 0 ? 'var(--green)' : 'var(--red)'}">${o.diff >= 0 ? '+' : ''}${o.diff}</b></p>
       <div class="diffbar"><i style="width:${(o.scoreX / max) * 100}%;background:#64748b"></i></div>
       <div class="diffbar" style="margin-top:6px"><i style="width:${(o.scoreY / max) * 100}%;background:${meta.color}"></i></div>
-      <p class="note">Opponent scored ${o.oppVsX} vs X, ${o.oppVsY} vs Y (same 3 seeds each).</p>
+      <p class="note">Opponent scored ${o.oppVsX} vs X, ${o.oppVsY} vs Y (same 3 seeds).</p>
     </div>`;
   }).join('');
-  const changed = cmp.changedOrders.slice(0, 40).map((c) => `<tr>
+  const changed = cmp.changedOrders.slice(0, 25).map((c) => `<tr>
       <td class="seedhash">${esc(c.seed)}</td><td>${esc(botById(c.opponentId).name)}</td>
       <td>P${c.playing} · #${c.index}</td><td>${c.size}u / ceil ${c.ceiling}</td>
       <td>${c.bidX ?? 'pass'} → ${esc(c.outcomeX)}</td><td>${c.bidY ?? 'pass'} → ${esc(c.outcomeY)}</td></tr>`).join('');
@@ -252,19 +274,19 @@ function renderVersions() {
       <div><label>Bot under test</label><select id="ver-bot">${botOptions(state.versionBot)}</select></div>
       <div><label>Seed</label><input type="text" id="ver-seed" value="${esc(state.versionSeed)}" size="12"></div>
       <button class="btn primary" id="ver-run">Compare v1 vs v2</button>
-      <div class="note">Same 3 opponents, same seeds — only the bot version changes.</div>
+      <div class="note">Same 5 opponents, same seeds — only the bot version changes.</div>
     </div>
     <div class="grid2">
       <div class="card"><div class="seat">Version X · v1</div><div class="botname" style="color:#94a3b8">${esc(meta.name)} v1</div>
         <div class="bid">${cmp.totalX}<small> total pts</small></div>
         <div class="diffbar"><i style="width:${(cmp.totalX / maxTotal) * 100}%;background:#64748b"></i></div>
-        <p>${esc(meta.tagline)}</p></div>
+        <p>${esc(meta.tagline)}<br><b>Record ${cmp.recordX.wins}W ${cmp.recordX.draws}D ${cmp.recordX.losses}L</b> over 15 duels.</p></div>
       <div class="card botcard winner" style="--bot:${meta.color}"><div class="seat">Version Y · v2</div><div class="botname">${esc(meta.name)} v2</div>
         <div class="bid">${cmp.totalY}<small> total pts</small></div>
         <div class="diffbar"><i style="width:${(cmp.totalY / maxTotal) * 100}%;background:${meta.color}"></i></div>
-        <p>${esc(meta.v2note)} <b style="color:${cmp.diff >= 0 ? 'var(--green)' : 'var(--red)'}">Difference ${cmp.diff >= 0 ? '+' : ''}${cmp.diff} pts.</b></p></div>
+        <p>${esc(meta.v2note)} <b style="color:${cmp.diff >= 0 ? 'var(--green)' : 'var(--red)'}">Difference ${cmp.diff >= 0 ? '+' : ''}${cmp.diff} pts.</b><br><b>Record ${cmp.recordY.wins}W ${cmp.recordY.draws}D ${cmp.recordY.losses}L</b> — ${cmp.diff > 0 ? 'v2 is the better bot on these seeds ✓' : cmp.diff < 0 ? 'v2 regressed on these seeds ✗' : 'dead heat'}.</p></div>
     </div>
-    <div class="grid3" style="margin-top:14px">${perOpp}</div>
+    <div class="grid3" style="margin-top:14px;grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">${perOpp}</div>
     <div class="card" style="margin-top:14px"><h3>Orders where the result changed (${cmp.changedOrders.length})</h3>
       <div class="scroll"><table><thead><tr><th>Seed</th><th>Opponent</th><th>Order</th><th>Size / ceiling</th><th>X bid → outcome</th><th>Y bid → outcome</th></tr></thead>
       <tbody>${changed || '<tr><td colspan="6">No order changed outcome.</td></tr>'}</tbody></table></div>
@@ -365,10 +387,18 @@ function show(screen) {
   stopPlay();
   state.screen = RENDER[screen] ? screen : 'arena';
   $('#tabs').innerHTML = SCREENS.map(([id, label]) =>
-    `<button data-screen="${id}" class="${id === state.screen ? 'active' : ''}">${label}</button>`).join('');
+    `<button data-screen="${id}" aria-pressed="${id === state.screen}" class="${id === state.screen ? 'active' : ''}">${label}</button>`).join('');
   for (const btn of document.querySelectorAll('#tabs button')) btn.onclick = () => show(btn.dataset.screen);
   RENDER[state.screen]();
 }
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.matches('input,textarea,select')) return;
+  if (e.key === 'ArrowRight') { state.cursor = Math.min(60, Math.max(1, state.cursor) + 1); RENDER[state.screen](); }
+  if (e.key === 'ArrowLeft') { state.cursor = Math.max(1, state.cursor - 1); RENDER[state.screen](); }
+  const jump = { 1: 'arena', 2: 'replay', 3: 'leaderboard', 4: 'versions', 5: 'developer' }[e.key];
+  if (jump) show(jump);
+});
 
 newDuel();
 // Screenshot presets (?shot=arena|replay|leaderboard|versions) land mid-action so a
